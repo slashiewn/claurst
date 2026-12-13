@@ -203,6 +203,10 @@ impl App {
     /// Process a keyboard event. Returns `true` when the input should be
     /// submitted (Enter pressed with no blocking dialog).
     pub fn handle_key_event(&mut self, key: KeyEvent) -> bool {
+        if self.kb_select_mode && self.kb_terminal_width != self.last_terminal_width.get() {
+            self.handle_terminal_resize(self.last_terminal_width.get());
+            return false;
+        }
         // Make Ctrl shortcuts layout-independent before any handler runs: on
         // non-Latin layouts (Ukrainian / Russian, …) a Ctrl combo reports the
         // Cyrillic glyph at the physical key, which would otherwise miss the
@@ -859,37 +863,59 @@ impl App {
             return false;
         }
 
-        // Session browser intercepts navigation and Esc
+        // Session browser: Rename and Confirm modes intercept raw character
+        // input here. Browse mode routes every key through the keybinding
+        // resolver in SessionBrowser context: matched keys run their action,
+        // unmatched keys are swallowed so they never leak into the prompt
+        // editor (issue #407 review).
         if self.session_browser.visible {
             use crate::session_browser::SessionBrowserMode;
             match self.session_browser.mode {
                 SessionBrowserMode::Browse => {
-                    match key.code {
-                        KeyCode::Esc => self.session_browser.close(),
-                        KeyCode::Enter => {
-                            // Hand the pick to the CLI's `/resume <id>` path,
-                            // which owns session swapping (issue #382).
-                            if let Some(id) =
-                                self.session_browser.selected_session().map(|s| s.id.clone())
-                            {
-                                self.session_browser.close();
-                                self.set_prompt_text(format!("/resume {}", id));
-                                self.pending_auto_submit = true;
+                    // The generic resolver at the bottom of this function
+                    // never runs while an overlay owns the screen, so resolve
+                    // here, in this overlay's context. Chord state stays
+                    // coherent because both call sites share one resolver.
+                    if let Some(keystroke) = key_event_to_keystroke(&key) {
+                        match self
+                            .keybindings
+                            .process(keystroke, &KeyContext::SessionBrowser)
+                        {
+                            KeybindingResult::Action(action) => {
+                                self.handle_keybinding_action(&action);
                             }
+                            KeybindingResult::Pending
+                            | KeybindingResult::NoMatch
+                            | KeybindingResult::Unbound => {}
                         }
-                        KeyCode::Up => self.session_browser.select_prev(),
-                        KeyCode::Down => self.session_browser.select_next(),
-                        KeyCode::Char('r') => self.session_browser.start_rename(),
-                        _ => {}
+                    } else {
+                        self.keybindings.cancel_chord();
+                    }
+                    return false;
+                }
+                SessionBrowserMode::Search => {
+                    if let Some(keystroke) = key_event_to_keystroke(&key) {
+                        match self.keybindings.process(keystroke, &KeyContext::SessionFilter) {
+                            KeybindingResult::Action(action) => { self.handle_keybinding_action(&action); }
+                            KeybindingResult::NoMatch => {
+                                if let KeyCode::Char(c) = key.code {
+                                    if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+                                        let c = self.shift_normalize(c, key.modifiers);
+                                        self.session_browser.push_filter_char(c);
+                                    }
+                                }
+                            }
+                            KeybindingResult::Pending | KeybindingResult::Unbound => {}
+                        }
                     }
                 }
                 SessionBrowserMode::Rename => {
                     match key.code {
                         KeyCode::Esc => self.session_browser.cancel(),
                         KeyCode::Enter => {
-                            if let Some((_id, name)) = self.session_browser.confirm_rename() {
-                                self.session_title = Some(name.clone());
-                                self.status_message = Some(format!("Renamed to: {}", name));
+                            if let Some((id, name)) = self.session_browser.confirm_rename() {
+                                self.session_rename_pending = Some((id, name));
+                                self.status_message = Some("Saving session name...".to_string());
                             }
                         }
                         KeyCode::Backspace => self.session_browser.pop_rename_char(),
@@ -1238,6 +1264,11 @@ impl App {
             }
         } else {
             self.keybindings.cancel_chord();
+        }
+
+        // Selection owns the input until a configurable action handles it.
+        if self.kb_select_mode {
+            return false;
         }
 
         // Clear any active text selection on key press (except Ctrl+C which copies it).
@@ -1741,7 +1772,16 @@ impl App {
     }
 
     pub(super) fn current_key_context(&self) -> KeyContext {
-        if self.diff_viewer.visible {
+        if self.kb_select_mode {
+            return KeyContext::Transcript;
+        }
+        if self.session_browser.visible {
+            if self.session_browser.mode == crate::session_browser::SessionBrowserMode::Search {
+                KeyContext::SessionFilter
+            } else {
+                KeyContext::SessionBrowser
+            }
+        } else if self.diff_viewer.visible {
             KeyContext::DiffDialog
         } else if self.agents_menu.visible || self.mcp_view.visible || self.stats_dialog.visible {
             KeyContext::Select
@@ -2098,6 +2138,16 @@ impl App {
             // Idle Esc keeps its other meanings (vim, transcript focus). There
             // is no backtrack picker, so Esc-Esc on an idle prompt does nothing.
             "cancelTurn" => self.turn_running(),
+            // Entering kb selection needs rendered transcript content to
+            // select in; keep the key's ordinary meaning when the pane is
+            // empty (welcome screen) or a turn is streaming. The selectable
+            // area falls back to the full frame on the welcome screen, so
+            // total_message_lines is the real "transcript exists" check.
+            "enterSelection" => {
+                !self.is_streaming
+                    && self.total_message_lines.get() > 0
+                    && self.voice_recorder.is_none()
+            }
             _ => true,
         }
     }
@@ -2142,7 +2192,70 @@ impl App {
                 }
                 false
             }
+            "enterSelection" => {
+                // `ctrl+x v` in Chat context. Gated in
+                // keybinding_action_applies on a non-empty transcript pane,
+                // not streaming, and no voice recorder.
+                self.enter_kb_selection();
+                false
+            }
             "redraw" => false,
+            // ---- Session browser (KeyContext::SessionBrowser) ----
+            "startSessionFilter" => { self.session_browser.start_search(); false }
+            "applySessionFilter" => { self.session_browser.confirm_search(); false }
+            "clearSessionFilter" => { self.session_browser.clear_filter(); false }
+            "eraseSessionFilter" => { self.session_browser.pop_filter_char(); false }
+            "prevSession" => {
+                self.session_browser.select_prev();
+                false
+            }
+            "nextSession" => {
+                self.session_browser.select_next();
+                false
+            }
+            "prevSessionPage" => {
+                self.session_browser.select_prev_page();
+                false
+            }
+            "nextSessionPage" => {
+                self.session_browser.select_next_page();
+                false
+            }
+            "closeSessionBrowser" => {
+                self.session_browser.close();
+                false
+            }
+            "renameSession" => {
+                self.session_browser.start_rename();
+                false
+            }
+            "resumeSession" => {
+                // Signal the main loop to swap in the selected session. The
+                // loop drains `session_resume_pending` and performs the same
+                // swap as the /resume command (load, replace messages, reset
+                // file history and turn bookkeeping).
+                if let Some(session) = self.session_browser.selected_session() {
+                    self.session_resume_pending = Some(session.id.clone());
+                    self.session_browser.close();
+                }
+                false
+            }
+            "toggleSessionPaths" => {
+                self.session_browser.toggle_show_paths();
+                self.status_message = Some(format!(
+                    "Session paths {}.",
+                    if self.session_browser.show_paths {
+                        "shown"
+                    } else {
+                        "hidden"
+                    }
+                ));
+                false
+            }
+            "toggleSessionPreview" => {
+                self.session_browser.toggle_show_preview();
+                false
+            }
             "historySearch" => {
                 let overlay = HistorySearchOverlay::open(&self.prompt_input.history);
                 self.history_search_overlay = overlay;
@@ -2458,8 +2571,188 @@ impl App {
                 }
                 false
             }
+
+            // ========== KEYBOARD TEXT SELECTION (Transcript context) ==========
+            // All cursor state is content-anchored (line indices into the
+            // rendered transcript), so selections survive scrolling and
+            // resizes. Screen coordinates are projected at render time.
+            "selectionUp" => {
+                self.move_kb_cursor(-1);
+                false
+            }
+            "selectionDown" => {
+                self.move_kb_cursor(1);
+                false
+            }
+            "selectionPageUp" => {
+                let step = self.last_msg_area.get().height.max(1) as i32;
+                self.move_kb_cursor(-step);
+                false
+            }
+            "selectionPageDown" => {
+                let step = self.last_msg_area.get().height.max(1) as i32;
+                self.move_kb_cursor(step);
+                false
+            }
+            "selectionGoStart" => {
+                self.kb_cursor_line = 0;
+                self.scroll_kb_cursor_into_view();
+                false
+            }
+            "selectionGoEnd" => {
+                self.kb_cursor_line = self.total_message_lines.get().saturating_sub(1);
+                self.scroll_kb_cursor_into_view();
+                false
+            }
+            "selectionCopy" => {
+                self.copy_kb_selection();
+                self.exit_kb_selection();
+                false
+            }
+            "selectionCancel" => {
+                self.exit_kb_selection();
+                false
+            }
+
             _ => false,
         }
+    }
+
+    // ========== KEYBOARD TEXT SELECTION HELPERS ============================
+    //
+    // The selection cursor is content-anchored: kb_cursor_line and
+    // kb_anchor_line index the rendered transcript lines (0 = topmost),
+    // independent of scroll position and pane geometry. Screen coordinates
+    // are derived at render time (see render.rs), so the selection survives
+    // scrolling. Width changes cancel because they rewrap content lines.
+
+    /// Enter keyboard selection mode.
+    /// Called from the `enterSelection` keybinding action (`ctrl+x v`, gated
+    /// in keybinding_action_applies on a non-empty transcript pane).
+    pub(super) fn enter_kb_selection(&mut self) {
+        let area = self.last_selectable_area.get();
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        self.kb_select_mode = true;
+        self.kb_terminal_width = self.last_terminal_width.get();
+        let total = self.total_message_lines.get();
+        let top = if self.auto_scroll {
+            total.saturating_sub(self.last_msg_area.get().height as usize)
+        } else {
+            self.last_max_scroll.get().saturating_sub(self.scroll_offset)
+        };
+        self.kb_cursor_line = top
+            .saturating_add(self.last_msg_area.get().height as usize)
+            .saturating_sub(1)
+            .min(total.saturating_sub(1));
+        self.kb_anchor_line = self.kb_cursor_line;
+        self.status_message = Some("Selection mode: ↑↓ move · Enter copy · Esc cancel".to_string());
+    }
+
+    /// Width changes rewrap content lines, so retaining their indices could
+    /// silently copy different text. Height-only changes keep the selection.
+    pub fn handle_terminal_resize(&mut self, width: u16) {
+        if self.kb_select_mode && width != self.kb_terminal_width {
+            self.exit_kb_selection();
+            self.status_message = Some("Selection cancelled: terminal width changed".into());
+        }
+    }
+
+    /// Exit keyboard selection mode and clear selection state.
+    pub(super) fn exit_kb_selection(&mut self) {
+        self.kb_select_mode = false;
+        self.clear_selection();
+        // Drop the line cache: it is repopulated every frame while the mode
+        // is active, so a stale cache from a previous session can never be
+        // copied after re-entering on a changed transcript.
+        self.kb_line_text.borrow_mut().clear();
+    }
+
+    /// The text of the current keyboard selection: the flattened lines from
+    /// `kb_anchor_line` to `kb_cursor_line` (inclusive), from the render-time
+    /// line cache. Empty when the cache has not been populated yet.
+    /// Kept separate from the clipboard write so tests can assert the range
+    /// math without a clipboard.
+    pub(crate) fn kb_selection_text(&self) -> String {
+        let start = self.kb_anchor_line.min(self.kb_cursor_line);
+        let end = self.kb_anchor_line.max(self.kb_cursor_line);
+        let lines = self.kb_line_text.borrow();
+        if lines.is_empty() {
+            // No render-time cache yet (entered before first render after
+            // enabling the mode): fall back to the visible-selection text.
+            self.selection_text.borrow().clone()
+        } else {
+            let from = start.min(lines.len().saturating_sub(1));
+            let to = (end + 1).min(lines.len());
+            lines[from..to]
+                .iter()
+                .map(|l| l.trim_end())
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    }
+
+    /// Copy the keyboard selection to the clipboard, if non-empty. The text
+    /// comes from the render-time line cache (kb_line_text), so selections
+    /// that extend past the viewport copy in full. Shared by the configurable selectionCopy bindings
+    /// (Enter and Ctrl+C by default).
+    pub(super) fn copy_kb_selection(&mut self) {
+        let text = self.kb_selection_text();
+        if !text.is_empty() {
+            let copied = crate::image_paste::write_clipboard_text(&text);
+            if copied {
+                self.push_notification(
+                    NotificationKind::Info,
+                    "Copied to clipboard".to_string(),
+                    Some(2),
+                );
+            }
+        }
+    }
+
+    /// Move the keyboard selection cursor by `delta` content lines
+    /// (negative = up). Clamps to the transcript content and scrolls the
+    /// view to keep the cursor visible.
+    pub(super) fn move_kb_cursor(&mut self, delta: i32) {
+        let total = self.total_message_lines.get();
+        if total == 0 {
+            return;
+        }
+        let max_line = total - 1;
+        let new_line = if delta < 0 {
+            self.kb_cursor_line
+                .saturating_sub(delta.unsigned_abs() as usize)
+        } else {
+            self.kb_cursor_line.saturating_add(delta as usize)
+        };
+        self.kb_cursor_line = new_line.min(max_line);
+        self.scroll_kb_cursor_into_view();
+    }
+
+    /// Scroll so the kb cursor line is on screen.
+    /// scroll_offset counts lines above the bottom (0 = pinned at bottom);
+    /// the cursor's distance from the bottom line is
+    /// `total - 1 - kb_cursor_line`.
+    pub(super) fn scroll_kb_cursor_into_view(&mut self) {
+        let total = self.total_message_lines.get();
+        if total == 0 {
+            return;
+        }
+        let visible = self.last_msg_area.get().height as usize;
+        if visible == 0 {
+            return;
+        }
+        self.kb_cursor_line = self.kb_cursor_line.min(total - 1);
+        let max_scroll = self.last_max_scroll.get();
+        let mut top = max_scroll.saturating_sub(self.scroll_offset.min(max_scroll));
+        if self.kb_cursor_line < top {
+            top = self.kb_cursor_line;
+        } else if self.kb_cursor_line >= top.saturating_add(visible) {
+            top = self.kb_cursor_line + 1 - visible;
+        }
+        self.scroll_offset = max_scroll.saturating_sub(top);
+        self.auto_scroll = self.scroll_offset == 0;
     }
 
     /// Handle a key event while in legacy history-search mode.
@@ -2569,6 +2862,17 @@ impl App {
     /// Otherwise the text goes through the normal `prompt_input.paste()` path
     /// which applies the multi-line summary placeholder for large pastes.
     pub fn handle_paste_data(&mut self, data: String) {
+        if self.session_browser.visible
+            && self.session_browser.mode == crate::session_browser::SessionBrowserMode::Search
+        {
+            for c in data.chars() {
+                let c = if c == '\n' || c == '\r' { ' ' } else { c };
+                if !c.is_control() {
+                    self.session_browser.push_filter_char(c);
+                }
+            }
+            return;
+        }
         use crate::prompt_input::detect_pasted_path;
         use crate::image_paste::PastedImage;
 
@@ -2605,25 +2909,12 @@ impl App {
         }
     }
 
-    /// Returns `true` when the app is in a state where the prompt can accept
-    /// regular text input — used to gate paste-burst detection.
-    pub(super) fn prompt_is_accepting_text(&self) -> bool {
-        !self.is_streaming
-            && self.permission_request.is_none()
-            && !self.ask_user_dialog.visible
-            && !self.history_search_overlay.visible
-            && self.history_search.is_none()
-            && !self.settings_screen.visible
-            && !self.theme_screen.visible
-            && self.prompt_input.vim_mode == crate::prompt_input::VimMode::Insert
-    }
-
     /// Gate for paste-burst detection in the live CLI event loop: keystrokes
     /// are currently flowing into the prompt (no modal is capturing input and
-    /// vim is in insert mode). Unlike `prompt_is_accepting_text`, streaming
-    /// does NOT disable it — the prompt stays editable during a turn for
-    /// queued composition, and a raw-key paste flood must be captured there
-    /// too instead of submitting on every pasted newline.
+    /// vim is in insert mode). Streaming does NOT disable it — the prompt
+    /// stays editable during a turn for queued composition, and a raw-key
+    /// paste flood must be captured there too instead of submitting on every
+    /// pasted newline.
     pub fn paste_burst_allowed(&self) -> bool {
         !self.any_modal_open()
             && self.prompt_input.vim_mode == crate::prompt_input::VimMode::Insert

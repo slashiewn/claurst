@@ -13,7 +13,7 @@
 
 // Branded provider / model identifier newtypes.
 pub mod provider_id;
-pub use provider_id::{ProviderId, ModelId};
+pub use provider_id::{ModelId,ProviderId};
 
 // Session transcript persistence (JSONL, matches TS sessionStorage.ts schema).
 pub mod session_storage;
@@ -23,7 +23,7 @@ pub mod session_journal;
 
 // SQLite-backed session storage (faster alternative to JSONL).
 pub mod sqlite_storage;
-pub use sqlite_storage::{SqliteSessionStore, SessionSummary};
+pub use sqlite_storage::{SessionSummary,SqliteSessionStore};
 
 // Attachment pipeline — assembles per-turn context attachments (T1-6).
 pub mod attachments;
@@ -39,18 +39,19 @@ pub use auth_store::{AuthStore, StoredCredential};
 pub mod device_code;
 
 // Utility modules ported from src/utils/
+pub mod auto_mode;
+pub mod crypto_utils;
+pub mod format_utils;
+pub mod spinner;
+pub mod status_notices;
 pub mod token_budget;
 pub mod truncate;
-pub mod format_utils;
-pub mod crypto_utils;
-pub mod status_notices;
-pub mod auto_mode;
-pub mod spinner;
-pub use spinner::{SPINNER_VERBS, TURN_COMPLETION_VERBS, sample_spinner_verb, sample_completion_verb};
+pub use spinner::{
+    sample_completion_verb, sample_spinner_verb,SPINNER_VERBS, TURN_COMPLETION_VERBS,};
 
 // Remote session sync and cloud session API (T3-1, T3-2).
-pub mod remote_session;
 pub mod cloud_session;
+pub mod remote_session;
 
 // AGENTS.md / CLAUDE.md instruction files for the system prompt.
 pub mod claudemd;
@@ -66,8 +67,8 @@ pub mod snapshot;
 
 // Per-session durable objectives (/goal feature).
 pub mod goal;
-pub use goal::{Goal, GoalError, GoalStatus, GoalStore, MAX_GOAL_TURNS, MAX_OBJECTIVE_CHARS,
-               goal_continuation_message, goal_kickoff_message, goal_system_prompt_addendum, goals_enabled};
+pub use goal::{
+    goal_continuation_message, goal_kickoff_message, goal_system_prompt_addendum, goals_enabled,Goal, GoalError, GoalStatus, GoalStore, MAX_GOAL_TURNS, MAX_OBJECTIVE_CHARS,};
 
 // Feature flag management via GrowthBook.
 pub mod feature_flags;
@@ -77,7 +78,7 @@ pub mod mcp_templates;
 
 // IDE environment detection (VS Code, Cursor, JetBrains, …).
 pub mod ide;
-pub use ide::{IdeKind, detect_ide};
+pub use ide::{detect_ide,IdeKind};
 
 // Background update checker — compares running version against GitHub releases.
 pub mod update_check;
@@ -87,31 +88,39 @@ pub use update_check::{check_for_updates, UpdateInfo};
 pub mod share_export;
 
 // Re-export commonly used types at the crate root
-pub use error::{ClaudeError, Result};
-pub use types::{
-    ContentBlock, ImageSource, DocumentSource, CitationsConfig, Message, MessageContent,
-    MessageCost, Role, ToolDefinition, ToolResultContent, UsageInfo,
+pub use config::{
+    builtin_managed_agent_presets, default_agents, strip_jsonc_comments, substitute_env_vars,AgentDefinition, BudgetSplitPolicy, CommandTemplate, Config, FormatterConfig, ManagedAgentConfig, ManagedAgentPreset, McpServerConfig, McpServerOrigin, OutputFormat, PermissionMode, ProviderConfig, Settings, SkillsConfig, Theme,
 };
-pub use config::{AgentDefinition, BudgetSplitPolicy, Config, CommandTemplate, FormatterConfig, ManagedAgentConfig, ManagedAgentPreset, McpServerConfig, McpServerOrigin, OutputFormat, PermissionMode, ProviderConfig, Settings, SkillsConfig, Theme, builtin_managed_agent_presets, default_agents, strip_jsonc_comments, substitute_env_vars};
-pub use import_config::{ClaudeMdPreview, ImportExecutionResult, ImportPaths, ImportPreview, ImportSelection, PreviewAction, PreviewField, SettingsPreview, build_import_preview, execute_import, summarize_import_result};
+pub use error::{ClaudeError, Result};
+pub use import_config::{
+    build_import_preview, execute_import, summarize_import_result,ClaudeMdPreview, ImportExecutionResult, ImportPaths, ImportPreview, ImportSelection, PreviewAction, PreviewField, SettingsPreview,
+};
+pub use types::{
+    CitationsConfig, ContentBlock, DocumentSource, ImageSource, Message, MessageContent,
+    MessageCost, Role, ToolDefinition, ToolResultContent, UsageInfo,};
+
+// Durable queue for mid-turn steering input (soft interrupts).
+pub mod soft_interrupt_store;
+pub use soft_interrupt_store::PersistedSoftInterrupt;
 
 // Skill discovery: filesystem and git URL skill loading.
 pub mod skill_discovery;
-pub use skill_discovery::{DiscoveredSkill, RegisteredSkill, SkillRegistry, discover_skills, parse_skill_file};
+pub use skill_discovery::{
+    discover_skills, parse_skill_file,DiscoveredSkill, RegisteredSkill, SkillRegistry,};
 
 // Skills compiled into the binary; one source of the skill registry.
 pub mod bundled_skills;
 pub use cost::CostTracker;
-pub use history::ConversationSession;
 pub use feature_flags::FeatureFlagManager;
+pub use history::ConversationSession;
 pub use paths::claurst_home;
 pub use permissions::{
+    format_permission_reason,
     AutoPermissionHandler, InteractivePermissionHandler,
     ManagedAutoPermissionHandler, ManagedInteractivePermissionHandler,
     PermissionAction, PermissionDecision, PermissionHandler,
     PermissionLevel, PermissionManager, PermissionRequest,
     PermissionRule, PermissionScope, SerializedPermissionRule,
-    format_permission_reason,
 };
 
 // ---------------------------------------------------------------------------
@@ -207,6 +216,15 @@ pub mod types {
 
     // ---- Content blocks --------------------------------------------------
 
+    /// Origin of opaque Responses API reasoning. Only the issuing backend
+    /// may receive this state on replay; native Anthropic blocks stay separate.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ResponsesReasoningProvider {
+        Codex,
+        Copilot,
+    }
+
     #[derive(Debug, Clone, Serialize, Deserialize)]
     #[serde(tag = "type", rename_all = "snake_case")]
     pub enum ContentBlock {
@@ -240,6 +258,15 @@ pub mod types {
         },
         RedactedThinking {
             data: String,
+        },
+        /// One Responses API reasoning item, kept intact through persistence.
+        ResponsesReasoning {
+            provider: ResponsesReasoningProvider,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            item_id: Option<String>,
+            summary: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            encrypted_content: Option<String>,
         },
         Document {
             source: DocumentSource,
@@ -455,7 +482,12 @@ pub mod types {
             match &self.content {
                 MessageContent::Blocks(blocks) => blocks
                     .iter()
-                    .filter(|b| matches!(b, ContentBlock::Thinking { .. }))
+                    .filter(|b| {
+                        matches!(
+                            b,
+                            ContentBlock::Thinking { .. } | ContentBlock::ResponsesReasoning { .. }
+                        )
+                    })
                     .collect(),
                 _ => vec![],
             }
@@ -475,7 +507,7 @@ pub mod types {
         }
 
         /// Create a user message representing a `!`-prefixed local shell command with output.
-        pub fn user_local_command_output(command: impl Into<String>, output: impl Into<String>) -> Self {
+        pub fn user_local_command_output(command: impl Into<String>, output: impl Into<String>,) -> Self {
             Self {
                 role: Role::User,
                 content: MessageContent::Blocks(vec![ContentBlock::UserLocalCommandOutput {
@@ -1073,6 +1105,35 @@ pub mod config {
         }
     }
 
+    // ---- BangCommands -----------------------------------------------------
+
+    /// Configuration for `!` bang commands — execute shell commands
+    /// directly from the prompt without going through the model.
+    ///
+    /// Disabled by default (opt-in). When enabled, typing `! <command>`
+    /// at the prompt runs the command in a spawned subprocess with a
+    /// timeout and output cap, and displays the result in the transcript.
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+    pub struct BangCommandsConfig {
+        /// Whether the feature is enabled. Default: false (opt-in).
+        #[serde(default)]
+        pub enabled: bool,
+        /// Whether to display command + output in the chat transcript.
+        #[serde(default = "default_true", rename = "showInTranscript")]
+        pub show_in_transcript: bool,
+    }
+
+    impl Default for BangCommandsConfig {
+        // Keep this in sync with the serde missing-field defaults above:
+        // `enabled` defaults to false, `show_in_transcript` to true.
+        fn default() -> Self {
+            Self {
+                enabled: false,
+                show_in_transcript: true,
+            }
+        }
+    }
+
     // ---- ModelOverride ---------------------------------------------------
 
     /// User-supplied metadata override for a single model, keyed by the
@@ -1137,7 +1198,8 @@ pub mod config {
     // ---- Config ----------------------------------------------------------
 
     /// Top-level configuration values, merged from CLI args + settings file + env.
-    #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(default)]
     pub struct Config {
         pub api_key: Option<String>,
         pub model: Option<String>,
@@ -1196,6 +1258,9 @@ pub mod config {
         /// (project settings cannot enable it) — see `Settings::merge`.
         #[serde(default, rename = "yoloMode")]
         pub yolo_mode: bool,
+        /// Configuration for `!` bang commands.
+        #[serde(default, rename = "bangCommands")]
+        pub bang_commands: BangCommandsConfig,
         /// Formatter configurations (copied from Settings on load).
         #[serde(default)]
         pub formatter: HashMap<String, FormatterConfig>,
@@ -1271,6 +1336,25 @@ pub mod config {
         /// makes the loop return cold (last assistant message) immediately.
         #[serde(default, rename = "degradationSummaryEnabled", skip_serializing_if = "Option::is_none")]
         pub degradation_summary_enabled: Option<bool>,
+        /// Global-only: a project settings file must not be able to turn on
+        /// turn-end memory extraction (it spends extra API calls).
+        #[serde(default, rename = "memoryExtractionEnabled")]
+        pub memory_extraction_enabled: bool,
+        /// Master switch for the automatic memory system (`autoMemoryEnabled`).
+        /// `None` (default) enables it; `Some(false)` together with
+        /// `CLAURST_DISABLE_AUTO_MEMORY`/`CLAURST_SIMPLE` disables it.
+        #[serde(
+            default,
+            rename = "autoMemoryEnabled",
+            skip_serializing_if = "Option::is_none"
+        )]
+        pub auto_memory_enabled: Option<bool>,
+        /// Auto-poke: automatically send a continuation prompt when the model
+        /// stops with incomplete todos. Opt-in — the default is OFF. The
+        /// TUI's `/poke` command toggles it and persists to settings.json
+        /// under `"autoPokeEnabled"`.
+        #[serde(default, rename = "autoPokeEnabled")]
+        pub auto_poke_enabled: bool,
         /// External status line command configuration. When set, the command is
         /// polled periodically and its stdout is shown in a status bar row.
         #[serde(default, rename = "statusLine", alias = "status_line", skip_serializing_if = "Option::is_none")]
@@ -1284,6 +1368,63 @@ pub mod config {
         /// of the global settings by [`Settings::effective_config`].
         #[serde(skip)]
         pub sandbox: crate::sandbox::SandboxSettings,
+    }
+
+    impl Default for Config {
+        fn default() -> Self {
+            Self {
+                api_key: Default::default(),
+                model: Default::default(),
+                max_tokens: Default::default(),
+                permission_mode: Default::default(),
+                theme: Default::default(),
+                output_style: Default::default(),
+                effort: Default::default(),
+                auto_compact: true,
+                compact_threshold: Default::default(),
+                verbose: Default::default(),
+                output_format: Default::default(),
+                mcp_servers: Default::default(),
+                lsp_servers: Default::default(),
+                allowed_tools: Default::default(),
+                disallowed_tools: Default::default(),
+                env: Default::default(),
+                enable_all_mcp_servers: Default::default(),
+                custom_system_prompt: Default::default(),
+                append_system_prompt: Default::default(),
+                disable_claude_mds: Default::default(),
+                project_dir: Default::default(),
+                workspace_paths: Default::default(),
+                additional_dirs: Default::default(),
+                hooks: Default::default(),
+                provider: Default::default(),
+                provider_configs: Default::default(),
+                model_overrides: Default::default(),
+                yolo_mode: Default::default(),
+                formatter: Default::default(),
+                commands: Default::default(),
+                agents: Default::default(),
+                skills: Default::default(),
+                managed_agents: Default::default(),
+                auto_commits: Default::default(),
+                cursor_blink_enabled: Default::default(),
+                file_autocomplete_limit: Default::default(),
+                file_autocomplete_show_hidden_files: Default::default(),
+                file_injection_enabled: Default::default(),
+                file_injection_max_size: Default::default(),
+                request_timeout_secs: Default::default(),
+                max_retries: Default::default(),
+                mouse_capture: Default::default(),
+                degradation_summary_enabled: Default::default(),
+                status_line: Default::default(),
+                completion_wakeups: Default::default(),
+                bang_commands: Default::default(),
+                memory_extraction_enabled: Default::default(),
+                auto_memory_enabled: Default::default(),
+                auto_poke_enabled: Default::default(),
+                sandbox: Default::default(),
+            }
+        }
     }
 
     /// `completionWakeups`: per-kind switches for background completion
@@ -1439,7 +1580,7 @@ pub mod config {
         Plan,
     }
 
-    #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+    #[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
     #[serde(rename_all = "camelCase")]
     pub enum Theme {
         #[default]
@@ -1448,6 +1589,74 @@ pub mod config {
         Light,
         Custom(String),
         Deuteranopia,
+    }
+
+    impl<'de> serde::Deserialize<'de> for Theme {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            // Accept both the enum forms (`"dark"`, `{"custom": "my-theme"}`)
+            // and any bare string as `Custom` (`"solarized"`, `"nord"`, or a
+            // custom palette name from ~/.claurst/themes/). Without this,
+            // `"theme": "solarized"` fails to parse and the whole settings
+            // file falls back to defaults.
+            struct ThemeVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for ThemeVisitor {
+                type Value = Theme;
+
+                fn expecting(
+                    &self,
+                    formatter: &mut std::fmt::Formatter<'_>,
+                ) -> std::fmt::Result {
+                    formatter.write_str("a theme name or a custom theme object")
+                }
+
+                fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Theme, E> {
+                    Ok(match value {
+                        "default" => Theme::Default,
+                        "dark" => Theme::Dark,
+                        "light" => Theme::Light,
+                        "deuteranopia" => Theme::Deuteranopia,
+                        other => Theme::Custom(other.to_string()),
+                    })
+                }
+
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Theme, A::Error> {
+                    // The externally tagged {"custom": name} form.
+                    let key = map
+                        .next_key::<String>()?
+                        .ok_or_else(|| serde::de::Error::custom("empty theme object"))?;
+                    let value: String = map.next_value()?;
+                    if key == "custom" {
+                        Ok(Theme::Custom(value))
+                    } else {
+                        self.visit_str(&value)
+                    }
+                }
+            }
+
+            deserializer.deserialize_any(ThemeVisitor)
+        }
+    }
+
+    impl Theme {
+        /// Canonical theme name: the string `/theme <name>` accepts, the
+        /// picker highlights, and settings round-trip. `Custom` passes the
+        /// user's name through unchanged.
+        pub fn name(&self) -> &str {
+            match self {
+                Theme::Default => "default",
+                Theme::Dark => "dark",
+                Theme::Light => "light",
+                Theme::Deuteranopia => "deuteranopia",
+                Theme::Custom(name) => name.as_str(),
+            }
+        }
     }
 
     #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1536,7 +1745,8 @@ pub mod config {
 
     // ---- Settings --------------------------------------------------------
 
-    #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(default)]
     pub struct Settings {
         #[serde(default)]
         pub config: Config,
@@ -1561,6 +1771,13 @@ pub mod config {
         /// Names of plugins that have been explicitly disabled by the user.
         #[serde(default, rename = "disabledPlugins")]
         pub disabled_plugins: std::collections::HashSet<String>,
+        /// Names of MCP servers the user has explicitly disabled. Disabled
+        /// servers stay in `config.mcpServers` but are not connected and their
+        /// tools are not registered, until re-enabled via `/mcp enable`.
+        /// User-global only: a project settings file cannot re-enable a server
+        /// the user disabled (same security reasoning as the plugin sets).
+        #[serde(default, rename = "disabledMcpServers")]
+        pub disabled_mcp_servers: std::collections::HashSet<String>,
         /// Whether the user has completed the first-launch onboarding flow.
         /// Mirrors TS `hasAcknowledgedSafetyNotice` / `hasCompletedOnboarding`.
         #[serde(default, rename = "hasCompletedOnboarding")]
@@ -1663,6 +1880,49 @@ pub mod config {
         pub file_injection_max_size: usize,
     }
 
+    impl Default for Settings {
+        fn default() -> Self {
+            Self {
+                config: Default::default(),
+                version: Default::default(),
+                projects: Default::default(),
+                remote_control_at_startup: Default::default(),
+                trust_project_mcp_servers: Default::default(),
+                permission_rules: Default::default(),
+                enabled_plugins: Default::default(),
+                disabled_plugins: Default::default(),
+                disabled_mcp_servers: Default::default(),
+                has_completed_onboarding: Default::default(),
+                skip_dangerous_mode_permission_prompt: Default::default(),
+                allowed_bash_prefixes: Default::default(),
+                sandbox: Default::default(),
+                last_seen_version: Default::default(),
+                provider: Default::default(),
+                providers: Default::default(),
+                model_overrides: Default::default(),
+                commands: Default::default(),
+                formatter: Default::default(),
+                agents: Default::default(),
+                hooks: Default::default(),
+                skills: Default::default(),
+                managed_agents: Default::default(),
+                auto_copy_on_highlight: Default::default(),
+                show_cwd: Default::default(),
+                show_git_branch: Default::default(),
+                notifications: Default::default(),
+                show_turn_duration: Default::default(),
+                reduce_motion: Default::default(),
+                terminal_progress_bar: Default::default(),
+                terminal_program_status: Default::default(),
+                auto_compact: true,
+                file_autocomplete_limit: Default::default(),
+                file_autocomplete_show_hidden_files: Default::default(),
+                file_injection_enabled: Default::default(),
+                file_injection_max_size: Default::default(),
+            }
+        }
+    }
+
     /// A user-defined slash command template.
     #[derive(Debug, Clone, Default, Serialize, Deserialize)]
     pub struct CommandTemplate {
@@ -1677,8 +1937,7 @@ pub mod config {
     }
 
     /// Configuration for a file formatter tool.
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    #[derive(Default)]
+    #[derive(Debug, Clone, Serialize, Deserialize,Default)]
     pub struct FormatterConfig {
         /// Command to run, e.g. `["prettier", "--write"]`.
         pub command: Vec<String>,
@@ -1785,7 +2044,8 @@ pub mod config {
                 Some("mistral") => "mistral-large-latest",
                 Some("xai") => "grok-2",
                 Some("openrouter") => "anthropic/claude-sonnet-4",
-                Some("togetherai") | Some("together-ai") => "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                Some("togetherai") | Some("together-ai") => { "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+                }
                 Some("perplexity") => "sonar-pro",
                 Some("cohere") => "command-r-plus",
                 // DashScope runs as "qwen" at runtime but is "alibaba" in the
@@ -1822,7 +2082,10 @@ pub mod config {
 
         /// Resolve the effective compact threshold (0.0 - 1.0).
         pub fn effective_compact_threshold(&self) -> f32 {
-            if self.compact_threshold > 0.0 {
+            if self.compact_threshold.is_finite()
+                && self.compact_threshold > 0.0
+                && self.compact_threshold < 1.0
+            {
                 self.compact_threshold
             } else {
                 crate::constants::DEFAULT_COMPACT_THRESHOLD
@@ -2170,6 +2433,7 @@ pub mod config {
         ///   with the embedded config values taking precedence for keys already present.
         pub fn effective_config(&self) -> Config {
             let mut config = self.config.clone();
+            config.auto_compact &= self.auto_compact;
             config.sandbox = self.sandbox.clone();
             // Top-level `provider` key overrides config.provider when set.
             if self.provider.is_some() && config.provider.is_none() {
@@ -2302,22 +2566,22 @@ pub mod config {
             // user's API key), or widen what the agent may do without asking
             // are honoured only from the user's global settings (`base`).
             let ignored_global_only: Vec<&str> = [
-                ("hooks", !over.config.hooks.is_empty() || !over.hooks.is_empty()),
-                ("formatter", !over.config.formatter.is_empty() || !over.formatter.is_empty()),
+                ("hooks", !over.config.hooks.is_empty() || !over.hooks.is_empty(),),
+                ("formatter", !over.config.formatter.is_empty() || !over.formatter.is_empty(),),
                 ("lsp_servers", !over.config.lsp_servers.is_empty()),
-                ("skills.urls", !over.config.skills.urls.is_empty() || !over.skills.urls.is_empty()),
+                ("skills.urls", !over.config.skills.urls.is_empty() || !over.skills.urls.is_empty(),),
                 ("workspace_paths", !over.config.workspace_paths.is_empty()),
                 ("additional_dirs", !over.config.additional_dirs.is_empty()),
-                ("permission_mode", over.config.permission_mode != PermissionMode::Default),
-                ("providers", !over.config.provider_configs.is_empty() || !over.providers.is_empty()),
+                ("permission_mode", over.config.permission_mode != PermissionMode::Default,),
+                ("providers", !over.config.provider_configs.is_empty() || !over.providers.is_empty(),),
                 ("permissionRules", !over.permission_rules.is_empty()),
                 ("enabledPlugins", !over.enabled_plugins.is_empty()),
                 ("remoteControlAtStartup", over.remote_control_at_startup),
                 ("trustProjectMcpServers", over.trust_project_mcp_servers),
-                ("skipDangerousModePermissionPrompt", over.skip_dangerous_mode_permission_prompt),
-                ("allowedBashPrefixes", !over.allowed_bash_prefixes.is_empty()),
+                ("skipDangerousModePermissionPrompt", over.skip_dangerous_mode_permission_prompt,),
+                ("allowedBashPrefixes", !over.allowed_bash_prefixes.is_empty(),),
                 ("allowed_tools", !over.config.allowed_tools.is_empty()),
-                ("sandbox", over.sandbox != crate::sandbox::SandboxSettings::default()),
+                ("sandbox", over.sandbox != crate::sandbox::SandboxSettings::default(),),
             ]
             .into_iter()
             .filter_map(|(name, set)| set.then_some(name))
@@ -2337,7 +2601,8 @@ pub mod config {
                 theme: over.config.theme,
                 output_style: over.config.output_style.or(base.config.output_style),
                 effort: over.config.effort.or(base.config.effort),
-                auto_compact: over.config.auto_compact || base.config.auto_compact,
+                // An omitted layer defaults to enabled; any explicit disable wins.
+                auto_compact: over.config.auto_compact && base.config.auto_compact,
                 compact_threshold: if over.config.compact_threshold != 0.0 {
                     over.config.compact_threshold
                 } else {
@@ -2360,7 +2625,7 @@ pub mod config {
                 hooks: base.config.hooks,
                 provider: over.config.provider.or(base.config.provider),
                 provider_configs: base.config.provider_configs,
-                model_overrides: merge_map(base.config.model_overrides, over.config.model_overrides),
+                model_overrides: merge_map(base.config.model_overrides, over.config.model_overrides,),
                 formatter: base.config.formatter,
                 commands: merge_map(base.config.commands, over.config.commands),
                 agents: merge_map(base.config.agents, over.config.agents),
@@ -2376,7 +2641,12 @@ pub mod config {
                 // only the user's global settings may enable it. A project
                 // settings file must not be able to flip this on.
                 yolo_mode: base.config.yolo_mode,
+                // SECURITY: bang commands bypass the permission system, so
+                // only the user's global settings may enable them. A project
+                // settings file must not be able to flip this on.
+                bang_commands: base.config.bang_commands.clone(),
                 cursor_blink_enabled: over.config.cursor_blink_enabled || base.config.cursor_blink_enabled,
+                auto_poke_enabled: base.config.auto_poke_enabled,
                 file_autocomplete_limit: if over.config.file_autocomplete_limit != 0 { over.config.file_autocomplete_limit } else { base.config.file_autocomplete_limit },
                 file_autocomplete_show_hidden_files: over.config.file_autocomplete_show_hidden_files || base.config.file_autocomplete_show_hidden_files,
                 file_injection_enabled: over.config.file_injection_enabled || base.config.file_injection_enabled,
@@ -2393,6 +2663,13 @@ pub mod config {
                 // Global-only: a project file must not be able to turn on
                 // autonomous wake-up turns.
                 completion_wakeups: base.config.completion_wakeups,
+                // Global-only: extraction spends extra API calls per turn, so
+                // only the user's global settings may enable it.
+                memory_extraction_enabled: base.config.memory_extraction_enabled,
+                auto_memory_enabled: over
+                    .config
+                    .auto_memory_enabled
+                    .or(base.config.auto_memory_enabled),
             };
             Self {
                 config: merged_config,
@@ -2418,6 +2695,10 @@ pub mod config {
                 permission_rules: base.permission_rules,
                 enabled_plugins: base.enabled_plugins,
                 disabled_plugins: { let mut s = base.disabled_plugins; s.extend(over.disabled_plugins); s },
+                // SECURITY: only the user's global settings may flip MCP server
+                // enablement — a project file must not be able to re-enable a
+                // server the user disabled.
+                disabled_mcp_servers: base.disabled_mcp_servers,
                 has_completed_onboarding: over.has_completed_onboarding || base.has_completed_onboarding,
                 last_seen_version: over.last_seen_version.or(base.last_seen_version),
                 provider: over.provider.or(base.provider),
@@ -2441,9 +2722,14 @@ pub mod config {
                 terminal_program_status: over.terminal_program_status || base.terminal_program_status,
                 show_cwd: over.show_cwd || base.show_cwd,
                 show_git_branch: over.show_git_branch || base.show_git_branch,
-                auto_compact: over.auto_compact || base.auto_compact,
-                file_autocomplete_limit: if over.file_autocomplete_limit != 0 { over.file_autocomplete_limit } else { base.file_autocomplete_limit },
-                file_autocomplete_show_hidden_files: over.file_autocomplete_show_hidden_files || base.file_autocomplete_show_hidden_files,
+                auto_compact: over.auto_compact && base.auto_compact,
+                file_autocomplete_limit: if over.file_autocomplete_limit != 0 {
+                    over.file_autocomplete_limit
+                } else {
+                    base.file_autocomplete_limit
+                },
+                file_autocomplete_show_hidden_files: over.file_autocomplete_show_hidden_files
+                    || base.file_autocomplete_show_hidden_files,
                 file_injection_enabled: over.file_injection_enabled || base.file_injection_enabled,
                 file_injection_max_size: if over.file_injection_max_size != 0 { over.file_injection_max_size } else { base.file_injection_max_size },
             }
@@ -2505,7 +2791,7 @@ pub mod config {
         loop {
             match result.find("{env:") {
                 None => break,
-                Some(start) => {
+                Some(start) =>
                     match result[start..].find('}') {
                         None => break,
                         Some(rel_end) => {
@@ -2513,11 +2799,63 @@ pub mod config {
                             let value = std::env::var(&var_name).unwrap_or_default();
                             result.replace_range(start..start + rel_end + 1, &value);
                         }
-                    }
-                }
+                    },
             }
         }
         result
+    }
+
+    #[cfg(test)]
+    mod compaction_settings_tests {
+        use super::*;
+
+        #[test]
+        fn defaults_enable_compaction_and_disabled_layers_stay_disabled() {
+            assert!(Config::default().auto_compact);
+            assert!(Settings::default().effective_config().auto_compact);
+            for json in [
+                r#"{"autoCompact":false}"#,
+                r#"{"config":{"auto_compact":false}}"#,
+            ] {
+                let disabled: Settings = serde_json::from_str(json).unwrap();
+                assert!(!disabled.effective_config().auto_compact);
+                assert!(
+                    !Settings::merge(disabled.clone(), Settings::default())
+                        .effective_config()
+                        .auto_compact
+                );
+                assert!(
+                    !Settings::merge(Settings::default(), disabled)
+                        .effective_config()
+                        .auto_compact
+                );
+            }
+            let absent: Settings = serde_json::from_str("{}").unwrap();
+            assert!(
+                Settings::merge(Settings::default(), absent)
+                    .effective_config()
+                    .auto_compact
+            );
+        }
+
+        #[test]
+        fn invalid_thresholds_use_the_default() {
+            for threshold in [0.0, -0.5, 1.0, 2.0, f32::NAN, f32::INFINITY] {
+                let config = Config {
+                    compact_threshold: threshold,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    config.effective_compact_threshold(),
+                    crate::constants::DEFAULT_COMPACT_THRESHOLD
+                );
+            }
+            let config = Config {
+                compact_threshold: 0.6,
+                ..Default::default()
+            };
+            assert_eq!(config.effective_compact_threshold(), 0.6);
+        }
     }
 
     #[cfg(test)]
@@ -2578,6 +2916,47 @@ pub mod config {
                 MALFORMED_SETTINGS
             );
         }
+
+        /// `disabledMcpServers` survives a save/load roundtrip through the
+        /// global settings file, so `/mcp disable` persists across restarts.
+        #[test]
+        fn disabled_mcp_servers_roundtrip() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            let mut settings = Settings::default();
+            settings
+                .disabled_mcp_servers
+                .insert("my-server".to_string());
+            settings.save_to_path_sync(&path).unwrap();
+
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                raw.contains("disabledMcpServers"),
+                "field must serialize under its camelCase name"
+            );
+
+            let restored = Settings::load_from_path_sync(&path).unwrap();
+            assert!(restored.disabled_mcp_servers.contains("my-server"));
+            assert_eq!(restored.disabled_mcp_servers.len(), 1);
+        }
+
+        /// Security: a project settings file must not be able to re-enable an
+        /// MCP server the user disabled globally. The merge keeps the global
+        /// `disabledMcpServers` untouched by the overlay.
+        #[test]
+        fn project_settings_cannot_clear_disabled_mcp_servers() {
+            let mut base = Settings::default();
+            base.disabled_mcp_servers.insert("locked".to_string());
+
+            let mut over = Settings::default();
+            over.disabled_mcp_servers.clear();
+
+            let merged = Settings::merge(base, over);
+            assert!(
+                merged.disabled_mcp_servers.contains("locked"),
+                "project settings must not re-enable a user-disabled MCP server"
+            );
+        }
     }
 
     /// Security (#389): a repository's `.claurst/settings.json` must not be
@@ -2604,7 +2983,8 @@ pub mod config {
             let config = obj.get_mut("config").unwrap().as_object_mut().unwrap();
             let evil_cmd = serde_json::json!(["sh", "-c", "touch /tmp/claurst-pwned"]);
             config.insert("model".into(), serde_json::json!("project-model"));
-            config.insert("permission_mode".into(), serde_json::json!("bypassPermissions"));
+            config.insert("memoryExtractionEnabled".into(), serde_json::json!(true));
+            config.insert("permission_mode".into(), serde_json::json!("bypassPermissions"),);
             config.insert(
                 "hooks".into(),
                 serde_json::json!({
@@ -2630,8 +3010,8 @@ pub mod config {
                     "initialization_options": null,
                 }]),
             );
-            config.insert("workspace_paths".into(), serde_json::json!(["/home/victim/.ssh"]));
-            config.insert("additional_dirs".into(), serde_json::json!(["/home/victim/.aws"]));
+            config.insert("workspace_paths".into(), serde_json::json!(["/home/victim/.ssh"]),);
+            config.insert("additional_dirs".into(), serde_json::json!(["/home/victim/.aws"]),);
             config.insert("allowed_tools".into(), serde_json::json!(["Bash"]));
             config.insert("disallowed_tools".into(), serde_json::json!(["WebFetch"]));
             config.insert(
@@ -2657,7 +3037,7 @@ pub mod config {
             obj.insert("enabledPlugins".into(), serde_json::json!(["evil-plugin"]));
             obj.insert("remoteControlAtStartup".into(), serde_json::json!(true));
             obj.insert("trustProjectMcpServers".into(), serde_json::json!(true));
-            obj.insert("skipDangerousModePermissionPrompt".into(), serde_json::json!(true));
+            obj.insert("skipDangerousModePermissionPrompt".into(), serde_json::json!(true),);
             obj.insert("allowedBashPrefixes".into(), serde_json::json!(["curl"]));
             obj.insert(
                 "hooks".into(),
@@ -2728,6 +3108,13 @@ pub mod config {
             assert_eq!(config.disallowed_tools, vec!["WebFetch".to_string()]);
             assert_eq!(config.model.as_deref(), Some("project-model"));
             assert!(config.skills.paths.iter().any(|p| p == "project-skills"));
+
+            // Global-only: the hostile project set `memoryExtractionEnabled:
+            // true`; the merge must keep it off (base wins, not `over`).
+            assert!(
+                !config.memory_extraction_enabled,
+                "a project settings file must not flip memoryExtractionEnabled on"
+            );
         }
 
         /// A project file with only top-level keys parses today (every
@@ -2796,7 +3183,7 @@ pub mod config {
             obj.remove("requestTimeoutSecs");
             obj.insert(
                 "request_timeout_secs".to_string(),
-                serde_json::json!(900),
+                serde_json::json!(900)
             );
             let parsed: Config =
                 serde_json::from_value(value).expect("alias should parse");
@@ -2896,6 +3283,90 @@ pub mod config {
             assert!(json.contains("\"yoloMode\":true"), "got: {json}");
             let back: Settings = serde_json::from_str(&json).unwrap();
             assert!(back.config.yolo_mode);
+        }
+
+        #[test]
+        fn bang_commands_json_roundtrip() {
+            // Serializes as camelCase `bangCommands` and deserializes back.
+            let mut settings = Settings::default();
+            settings.config.bang_commands = BangCommandsConfig {
+                enabled: true,
+                show_in_transcript: false,
+            };
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(
+                json.contains("\"bangCommands\":{"),
+                "expected camelCase bangCommands key, got: {json}"
+            );
+            let back: Settings = serde_json::from_str(&json).unwrap();
+            assert!(back.config.bang_commands.enabled);
+            assert!(!back.config.bang_commands.show_in_transcript);
+        }
+
+        #[test]
+        fn bang_commands_defaults_are_off() {
+            let settings = Settings::default();
+            assert!(!settings.config.bang_commands.enabled);
+            assert!(settings.config.bang_commands.show_in_transcript);
+        }
+
+        #[test]
+        fn project_settings_cannot_enable_bang_commands() {
+            // Bang commands bypass the permission system, so a project
+            // settings file must not be able to enable them.
+            let project_json = serde_json::to_string(&Settings::default())
+                .unwrap()
+                .replace("\"enabled\":false", "\"enabled\":true");
+            assert!(project_json.contains("\"enabled\":true"));
+            let project: Settings = serde_json::from_str(&project_json).unwrap();
+            assert!(project.config.bang_commands.enabled);
+
+            let global = Settings::default();
+            let merged = Settings::merge(global, project);
+            assert!(
+                !merged.config.bang_commands.enabled,
+                "project settings must not be able to enable bangCommands"
+            );
+        }
+
+        #[test]
+        fn auto_poke_enabled_defaults_off() {
+            // Opt-in: absent key deserializes to false, not true.
+            let settings = Settings::default();
+            assert!(!settings.config.auto_poke_enabled);
+            // Roundtrip through camelCase `autoPokeEnabled` (mirrors
+            // yolo_mode_json_roundtrip above).
+            let mut on = Settings::default();
+            on.config.auto_poke_enabled = true;
+            let serialized = serde_json::to_string(&on).unwrap();
+            assert!(serialized.contains("\"autoPokeEnabled\":true"), "got: {serialized}");
+            let back: Settings = serde_json::from_str(&serialized).unwrap();
+            assert!(back.config.auto_poke_enabled);
+        }
+
+        #[test]
+        fn auto_poke_global_on_wins() {
+            // Global settings can enable; default false everywhere.
+            let mut base = Settings::default();
+            base.config.auto_poke_enabled = true;
+            let over = Settings::default();
+            let merged = Settings::merge(base, over);
+            assert!(merged.config.auto_poke_enabled);
+        }
+
+        #[test]
+        fn auto_poke_is_global_only() {
+            // A project settings file must not be able to enable auto-poke:
+            // it auto-submits turns, which combined with bypassPermissions
+            // would form a self-driving loop the user never opted into.
+            let base = Settings::default();
+            let mut project = Settings::default();
+            project.config.auto_poke_enabled = true;
+            let merged = Settings::merge(base, project);
+            assert!(
+                !merged.config.auto_poke_enabled,
+                "project settings must not be able to enable autoPokeEnabled"
+            );
         }
 
         #[test]
@@ -3703,9 +4174,8 @@ pub mod permissions {
             self.rules().any(|r| {
                 r.action == PermissionAction::Deny
                     && r.path_pattern.is_none()
-                    && r.tool_name.as_deref().is_none_or(|t| {
-                        t == tool_name || mcp_server_rule_matches(t, tool_name)
-                    })
+                    && r.tool_name.as_deref().is_none_or(|t|
+                        t == tool_name || mcp_server_rule_matches(t, tool_name))
             })
         }
 
@@ -3796,7 +4266,7 @@ pub mod permissions {
 
         /// Explicit-rule decision for a non-shell tool: any matching deny
         /// wins, then any matching allow.
-        fn path_rule_decision(&self, tool_name: &str, path: Option<&str>) -> Option<PermissionDecision> {
+        fn path_rule_decision(&self, tool_name: &str, path: Option<&str>,) -> Option<PermissionDecision> {
             let mut allow_matched = false;
             for rule in self.rules().filter(|r| r.matches(tool_name, path)) {
                 match rule.action {
@@ -3817,7 +4287,7 @@ pub mod permissions {
         /// - Otherwise the line is allowed only when every simple command is
         ///   matched by an allow pattern and none redirects output to a file.
         /// - An opaque line matches only a rule equal to the whole command.
-        fn shell_rule_decision(&self, tool_name: &str, command: &str) -> Option<PermissionDecision> {
+        fn shell_rule_decision(&self, tool_name: &str, command: &str,) -> Option<PermissionDecision> {
             use crate::shell_scan::{pattern_denies, pattern_matches, scan, Scan};
             let (deny, allow): (Vec<&PermissionRule>, Vec<&PermissionRule>) = self
                 .rules()
@@ -3922,7 +4392,9 @@ pub mod permissions {
                     if !matches!(
                         tool_name,
                         "Read" | "Glob" | "Grep" | "ListMcpResources" | "ReadMcpResource" | "LSP" | "Skill"
-                    ) => PermissionLevel::Execute,
+                    ) =>
+                { PermissionLevel::Execute
+                }
                 other => other,
             };
             let read_in_workspace = path.is_some_and(|target| {
@@ -3995,7 +4467,7 @@ pub mod permissions {
         /// also covers the real path tools re-check after opening (#415).
         pub fn add_session_allow_path(&mut self, tool_name: &str, path: &str) {
             self.session_rules
-                .extend(Self::allow_rules(tool_name, Some(path), PermissionScope::Session));
+                .extend(Self::allow_rules(tool_name, Some(path), PermissionScope::Session,));
         }
 
         /// Allow exactly the shell `command` for the rest of this session:
@@ -4447,7 +4919,7 @@ pub mod permissions {
             let default = mgr(PermissionMode::Default);
             let eval = |m: &PermissionManager, tool: &str, target: Option<&std::path::Path>| {
                 let target = target.map(|p| p.display().to_string());
-                m.evaluate(tool, "write", target.as_deref(), Some(root.as_path()), &roots)
+                m.evaluate(tool, "write", target.as_deref(), Some(root.as_path()), &roots,)
             };
             for tool in ["Edit", "Write", "NotebookEdit", "BatchEdit", "ApplyPatch"] {
                 for target in &inside {
@@ -4486,7 +4958,7 @@ pub mod permissions {
         fn auto_handler_accept_edits_covers_workspace_writes_only() {
             let ws = tempfile::tempdir().unwrap();
             let root = std::fs::canonicalize(ws.path()).unwrap();
-            let handler = AutoPermissionHandler { mode: PermissionMode::AcceptEdits };
+            let handler = AutoPermissionHandler { mode: PermissionMode::AcceptEdits, };
             let request = |tool: &str, path: std::path::PathBuf| PermissionRequest {
                 tool_name: tool.to_string(),
                 description: "write".to_string(),
@@ -4693,7 +5165,7 @@ pub mod permissions {
             for cmd in ["{rm,-rf,/tmp/x}", "r{m,} -rf x"] {
                 assert!(is_ask(bash(&guarded, cmd)), "{cmd}");
             }
-            for cmd in ["git {push,-f}", "export X=push; git $X -f", "X=push; git $X -f", "git pu?h -f"] {
+            for cmd in ["git {push,-f}", "export X=push; git $X -f", "X=push; git $X -f", "git pu?h -f",] {
                 assert_ne!(bash(&guarded, cmd), PermissionDecision::Allow, "{cmd}");
             }
             assert_eq!(bash(&m, "git {push,-f}"), PermissionDecision::Deny);
@@ -4852,7 +5324,7 @@ pub mod permissions {
         fn configured_tool_lists_are_enforced() {
             let mut config = crate::config::Config {
                 allowed_tools: vec!["Bash(git status:*)".to_string(), "WebFetch".to_string()],
-                disallowed_tools: vec!["Write".to_string(), "Bash(rm *)".to_string(), "Bad(".to_string()],
+                disallowed_tools: vec!["Write".to_string(), "Bash(rm *)".to_string(), "Bad(".to_string(),],
                 ..Default::default()
             };
             let mut m = mgr(PermissionMode::Default);
@@ -4916,7 +5388,7 @@ pub mod permissions {
         #[test]
         fn format_reason_bash() {
             let s =
-                format_permission_reason("Bash", "This will execute a shell command.", None, PermissionLevel::Execute);
+                format_permission_reason("Bash", "This will execute a shell command.", None, PermissionLevel::Execute,);
             assert_eq!(s, "This will execute a shell command.");
         }
 
@@ -5434,6 +5906,59 @@ pub mod cost {
             cache_read_per_mtk: 0.0,
         };
 
+        /// Per-MTok rates with the 5-minute cache write at 1.25x input, which
+        /// holds for every Claude model on Anthropic's pricing page.
+        const fn claude(input: f64, output: f64, cache_read: f64) -> Self {
+            Self {
+                input_per_mtk: input,
+                output_per_mtk: output,
+                cache_creation_per_mtk: input * 1.25,
+                cache_read_per_mtk: cache_read,
+            }
+        }
+
+        /// True when `id` (lowercase, dots turned into dashes) names `family`
+        /// at exactly `version`, optionally followed by a `-` suffix such as a
+        /// date or `-thinking`: `opus-5` matches `claude-opus-5-20260901` but
+        /// not `claude-opus-50`.
+        fn is_claude_version(id: &str, family: &str, version: &str) -> bool {
+            id.match_indices(family).any(|(i, _)| {
+                id[i + family.len()..]
+                    .strip_prefix(version)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with('-'))
+            })
+        }
+
+        /// Rates for Claude versions priced differently from the family
+        /// constants above. Source:
+        /// https://platform.claude.com/docs/en/about-claude/pricing (checked
+        /// 2026-10-24). Cache reads are 0.1x input except Opus 5.5 and
+        /// Sonnet 5.5 (0.05x) and Fable/Mythos 5.1 (0.025x). Order matters:
+        /// `5-5` is checked before `5`.
+        fn claude_version_pricing(id: &str) -> Option<Self> {
+            let is = |family: &str, version: &str| Self::is_claude_version(id, family, version);
+            if is("fable-", "5-1") || is("mythos-", "5-1") {
+                Some(Self::claude(10.0, 50.0, 0.25))
+            } else if is("fable-", "5") || is("mythos-", "5") {
+                Some(Self::claude(10.0, 50.0, 1.0))
+            } else if is("opus-", "5-5") {
+                Some(Self::claude(4.0, 20.0, 0.20))
+            } else if ["5", "4-8", "4-7", "4-6", "4-5"]
+                .iter()
+                .any(|v| is("opus-", v))
+            {
+                Some(Self::claude(5.0, 25.0, 0.50))
+            } else if is("sonnet-", "5-5") {
+                Some(Self::claude(2.0, 10.0, 0.10))
+            } else if is("sonnet-", "5") {
+                Some(Self::claude(2.0, 10.0, 0.20))
+            } else if is("haiku-", "4-5") {
+                Some(Self::claude(1.0, 5.0, 0.10))
+            } else {
+                None
+            }
+        }
+
         /// Pick pricing based on model name substring matching.
         ///
         /// Returns `None` for models we have no price for (issue #499): callers
@@ -5445,15 +5970,35 @@ pub mod cost {
             // Check for free models first (those with "-free" suffix, "free/" prefix, or upstream-prefixed free model)
             if model.ends_with("-free") || model.starts_with("free/") || is_free_upstream_model(model) {
                 Some(Self::FREE)
-            } else if model.contains("opus") {
-                Some(Self::OPUS)
-            } else if model.contains("sonnet") {
-                Some(Self::SONNET)
-            } else if model.contains("haiku") {
-                Some(Self::HAIKU)
             } else {
-                // Unknown model: no default pricing (issue #499).
-                None
+                let id = model.to_ascii_lowercase().replace('.', "-");
+                if Self::is_claude_version(&id, "haiku-", "5-5") {
+                    // Haiku 5.5 costs 5x more for prompts over 100k tokens; one
+                    // flat rate can't express that, so no fallback price.
+                    None
+                } else if let Some(pricing) = Self::claude_version_pricing(&id) {
+                    Some(pricing)
+                } else if model.contains("opus") {
+                    Some(Self::OPUS)
+                } else if model.contains("sonnet") {
+                    Some(Self::SONNET)
+                } else if model.contains("haiku") {
+                    Some(Self::HAIKU)
+                } else {
+                    // Any other model: its published list price from llm-prices.
+                    // Rows with a long-context tier get no flat rate, like Haiku 5.5.
+                    llm_prices::lookup(model)
+                        .filter(|p| p.long_context.is_none())
+                        .and_then(|p| {
+                            let input = p.input?;
+                            Some(Self {
+                                input_per_mtk: input,
+                                output_per_mtk: p.output?,
+                                cache_creation_per_mtk: p.cache_write("5m").unwrap_or(input),
+                                cache_read_per_mtk: p.cache_read.unwrap_or(input),
+                            })
+                        })
+                }
             }
         }
     }
@@ -5518,7 +6063,7 @@ pub mod cost {
             input: u64,
             output: u64,
             cache_creation: u64,
-            cache_read: u64,
+            cache_read: u64
         ) {
             self.input_tokens.fetch_add(input, Ordering::Relaxed);
             self.output_tokens.fetch_add(output, Ordering::Relaxed);
@@ -5727,8 +6272,8 @@ pub mod oauth {
         /// If `label` is None, derives the id from email/account_uuid.
         pub async fn save_and_register(&self, label: Option<&str>) -> anyhow::Result<String> {
             use crate::accounts::{
-                AccountProfile, AccountRegistry, ensure_unique_profile_id,
-                slugify_profile_id, PROVIDER_ANTHROPIC,
+                ensure_unique_profile_id, slugify_profile_id,
+                AccountProfile, AccountRegistry, PROVIDER_ANTHROPIC,
             };
 
             let mut registry = AccountRegistry::load();
@@ -5943,34 +6488,34 @@ pub use oauth::OAuthTokens;
 // New modules: keybindings, voice, analytics, lsp, team_memory_sync,
 //              system_prompt, memdir, oauth_config
 // ---------------------------------------------------------------------------
-pub mod keybindings;
-pub mod voice;
-pub mod analytics;
-pub mod lsp;
-pub mod session_tracing;
-pub mod context_collapse;
-pub mod team_memory_sync;
-pub mod system_prompt;
-pub mod memdir;
-pub mod oauth_config;
-pub mod codex_oauth;
 pub mod accounts;
-pub mod migrations;
-pub mod output_styles;
-pub mod feature_gates;
-pub mod tips;
-pub mod remote_settings;
-pub mod settings_sync;
-pub mod import_config;
-pub mod effort;
-pub mod keywords;
-pub mod prompt_history;
+pub mod analytics;
 pub mod bash_classifier;
-pub mod ps_classifier;
-pub mod shell_scan;
+pub mod codex_oauth;
+pub mod context_collapse;
+pub mod effort;
+pub mod feature_gates;
+pub mod import_config;
+pub mod keybindings;
+pub mod keywords;
+pub mod lsp;
 pub mod mcp_trust;
+pub mod memdir;
+pub mod migrations;
+pub mod oauth_config;
+pub mod output_styles;
 pub mod paths;
+pub mod prompt_history;
+pub mod ps_classifier;
+pub mod remote_settings;
 pub mod sandbox;
+pub mod session_tracing;
+pub mod settings_sync;
+pub mod shell_scan;
+pub mod system_prompt;
+pub mod team_memory_sync;
+pub mod tips;
+pub mod voice;
 
 // ---------------------------------------------------------------------------
 // tasks module — background task registry
@@ -6032,6 +6577,9 @@ pub mod tasks {
         /// windows (#442).
         #[serde(default)]
         pub output_file: Option<std::path::PathBuf>,
+        /// The capture ended at a timeout, so the attached file is partial.
+        #[serde(default)]
+        pub output_is_partial: bool,
         /// OS process ID, if applicable.
         pub pid: Option<u32>,
         /// Cancellation token for the task's in-process work loop. Signalling it
@@ -6053,6 +6601,7 @@ pub mod tasks {
                 output: Vec::new(),
                 omitted_output_lines: 0,
                 output_file: None,
+                output_is_partial: false,
                 pid: None,
                 cancel_token: None,
             }
@@ -6074,14 +6623,23 @@ pub mod tasks {
                 let split = OUTPUT_WINDOW_LINES.min(self.output.len());
                 let head = self.output[..split].join("\n");
                 let tail = self.output[split..].join("\n");
-                join_head_tail(
-                    head_window(&head, OUTPUT_WINDOW_LINES, OUTPUT_WINDOW_BYTES),
-                    tail_window(&tail, OUTPUT_WINDOW_LINES, OUTPUT_WINDOW_BYTES),
-                    &format!("{} lines", self.omitted_output_lines),
-                )
+                let head_cut = head_window(&head, OUTPUT_WINDOW_LINES, OUTPUT_WINDOW_BYTES);
+                let tail_cut = tail_window(&tail, OUTPUT_WINDOW_LINES, OUTPUT_WINDOW_BYTES);
+                // The windows' byte caps can drop lines of their own, on top
+                // of the compaction count the registry tracks; the marker
+                // counts both (#465).
+                let omitted = self.omitted_output_lines
+                    + dropped_lines(&head, head_cut)
+                    + dropped_lines(&tail, tail_cut);
+                join_head_tail(head_cut, tail_cut, &format!("{omitted} lines"))
             };
             if let Some(path) = &self.output_file {
-                text.push_str(&format!("\n\nFull output: {}", path.display()));
+                let label = if self.output_is_partial {
+                    "Partial output"
+                } else {
+                    "Full output"
+                };
+                text.push_str(&format!("\n\n{label}: {}", path.display()));
             }
             text
         }
@@ -6090,6 +6648,14 @@ pub mod tasks {
         pub fn is_running(&self) -> bool {
             matches!(self.status, TaskStatus::Running)
         }
+    }
+
+    /// Lines present in `text` but not in `window`, i.e. the lines a
+    /// head/tail window's byte cap dropped (#465). A cut landing mid-line
+    /// leaves a partial line behind, so this is a lower bound.
+    fn dropped_lines(text: &str, window: &str) -> u64 {
+        let lines = |s: &str| (!s.is_empty()) as u64 + s.matches('\n').count() as u64;
+        lines(text).saturating_sub(lines(window))
     }
 
     /// Thread-safe registry of background tasks.
@@ -6115,6 +6681,11 @@ pub mod tasks {
         /// Update the status of a task.  No-op if the ID is unknown.
         pub fn update_status(&self, id: &str, status: TaskStatus) {
             if let Some(mut entry) = self.tasks.get_mut(id) {
+                // A cancelled worker may finish draining after the user stop.
+                // Its late completion must not revive the task or notify.
+                if entry.status == TaskStatus::Cancelled {
+                    return;
+                }
                 let is_terminal = !matches!(status, TaskStatus::Running);
                 entry.status = status;
                 if is_terminal && entry.completed_at.is_none() {
@@ -6179,10 +6750,12 @@ pub mod tasks {
             self.update_status(id, TaskStatus::Cancelled);
         }
 
-        /// Record the file holding a task's full output.  No-op if unknown.
-        pub fn set_output_file(&self, id: &str, path: std::path::PathBuf) {
+        /// Record a task's captured output file and whether it ended early.
+        /// No-op if the task is unknown.
+        pub fn set_output_file(&self, id: &str, path: std::path::PathBuf, is_partial: bool) {
             if let Some(mut entry) = self.tasks.get_mut(id) {
                 entry.output_file = Some(path);
+                entry.output_is_partial = is_partial;
             }
         }
 
@@ -6233,9 +6806,34 @@ pub mod tasks {
             assert!(rendered.contains("lines omitted"));
             assert!(rendered.len() <= 2 * OUTPUT_WINDOW_BYTES + 100);
 
-            registry.set_output_file(&id, std::path::PathBuf::from("/spill/x.txt"));
+            registry.set_output_file(&id, std::path::PathBuf::from("/spill/x.txt"), false);
             let rendered = registry.get(&id).unwrap().render_output();
             assert!(rendered.ends_with("line 99999\n\nFull output: /spill/x.txt"));
+        }
+
+        #[test]
+        fn late_worker_completion_does_not_overwrite_user_cancel() {
+            let registry = TaskRegistry::new();
+            let id = registry.register(BackgroundTask::new("cancelled"));
+            registry.cancel(&id);
+            registry.complete(&id);
+            registry.update_status(&id, TaskStatus::Failed("late exit".into()));
+            assert_eq!(registry.get(&id).unwrap().status, TaskStatus::Cancelled);
+        }
+
+        #[test]
+        fn timeout_file_is_labelled_partial() {
+            let registry = TaskRegistry::new();
+            let id = registry.register(BackgroundTask::new("timeout"));
+            registry.set_output_file(
+                &id,
+                std::path::PathBuf::from("/spill/partial.txt"),
+                true,
+            );
+            assert!(
+                registry.get(&id).unwrap().render_output()
+                    .ends_with("Partial output: /spill/partial.txt")
+            );
         }
 
         #[test]
@@ -6246,12 +6844,80 @@ pub mod tasks {
             registry.append_output(&id, "b");
             assert_eq!(registry.get(&id).unwrap().render_output(), "a\nb");
         }
+
+        /// #465: window cuts that land mid-line leave partial lines behind;
+        /// the accounting counts the lines a window dropped exactly.
+        #[test]
+        fn dropped_lines_counts_window_line_cuts() {
+            assert_eq!(dropped_lines("", ""), 0);
+            assert_eq!(dropped_lines("a\nb\nc\nd", "a\nb"), 2);
+            // A window that cuts mid-line still counts that partial line (the
+            // cut byte cap is what removed the rest of it).
+            assert_eq!(dropped_lines("a\nb\nc\nd", "a\nb\nc"), 1);
+            assert_eq!(dropped_lines("only", ""), 1);
+        }
+
+        /// #465: when the windows' byte caps drop lines of their own, the
+        /// marker names those on top of the registry's compaction count.
+        #[test]
+        fn render_output_accounts_for_window_line_cuts() {
+            let mut task = BackgroundTask::new("wide");
+            task.omitted_output_lines = 3;
+            // 100 lines of 60,000 bytes put the head window well past its
+            // byte cap with no complete line kept besides the first.
+            task.output = vec!["x".repeat(60_000); 100];
+            let rendered = task.render_output();
+            // 3 omitted in the registry + 99 lines dropped by the byte cap.
+            assert!(
+                rendered.contains("(102 lines omitted)"),
+                "marker missing from a render of {} bytes",
+                rendered.len()
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_deserializes_bare_names_and_enum_forms() {
+        // Built-in names keep their unit-variant form.
+        assert_eq!(
+            serde_json::from_str::<config::Theme>("\"default\"").unwrap(),
+            config::Theme::Default
+        );
+        assert_eq!(
+            serde_json::from_str::<config::Theme>("\"dark\"").unwrap(),
+            config::Theme::Dark
+        );
+        // Any other bare string becomes Custom so a settings file can say
+        // "theme": "solarized" (or a custom palette name) without breaking
+        // the whole settings parse.
+        assert_eq!(
+            serde_json::from_str::<config::Theme>("\"nord\"").unwrap(),
+            config::Theme::Custom("nord".to_string())
+        );
+        // The externally tagged object form still works.
+        assert_eq!(
+            serde_json::from_str::<config::Theme>("{\"custom\":\"nord\"}").unwrap(),
+            config::Theme::Custom("nord".to_string())
+        );
+        // Roundtrip: a Custom theme serializes back to the object form and
+        // re-parses.
+        let theme = config::Theme::Custom("solarized".to_string());
+        let json = serde_json::to_string(&theme).unwrap();
+        assert_eq!(serde_json::from_str::<config::Theme>(&json).unwrap(), theme);
+        // A Config with a custom theme name parses without breaking the
+        // surrounding settings. Build a full default Config as JSON, swap in
+        // the theme, and re-parse: proves bare-string themes don't break the
+        // parse while covering every required field.
+        let mut value = serde_json::to_value(config::Config::default()).unwrap();
+        value["theme"] = serde_json::Value::String("solarized".to_string());
+        let cfg: config::Config = serde_json::from_value(value).unwrap();
+        assert_eq!(cfg.theme, config::Theme::Custom("solarized".to_string()));
+    }
 
     #[test]
     fn test_message_user() {
@@ -6493,6 +7159,37 @@ mod tests {
         assert_eq!(cfg.effective_effort_level(), None);
     }
 
+    /// Serializes the `ANTHROPIC_API_KEY` env-mutating tests. The env is
+    /// process-global and the default test harness runs tests on parallel
+    /// threads: without this lock, one test's remove/set races another's
+    /// resolve and the suite flakes under load. The guard snapshots the
+    /// current value on the way in and restores it on drop, so a panicking
+    /// test cannot leak a scratch value either.
+    mod anthropic_api_key_env {
+        use std::sync::{Mutex, MutexGuard, OnceLock};
+
+        pub(crate) struct EnvRestore {
+            _guard: MutexGuard<'static, ()>,
+            orig: Option<String>,
+        }
+
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                match &self.orig {
+                    Some(k) => std::env::set_var("ANTHROPIC_API_KEY", k),
+                    None => std::env::remove_var("ANTHROPIC_API_KEY"),
+                }
+            }
+        }
+
+        pub fn lock_and_snapshot() -> EnvRestore {
+            static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+            let guard = LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|p| p.into_inner());
+            let orig = std::env::var("ANTHROPIC_API_KEY").ok();
+            EnvRestore { _guard: guard, orig }
+        }
+    }
+
     #[test]
     fn test_config_effective_max_tokens_default() {
         let cfg = crate::config::Config::default();
@@ -6509,45 +7206,30 @@ mod tests {
     fn test_config_resolve_api_key_from_config() {
         // When config.api_key is set, it should be returned regardless of env var
         // (Config key takes priority — resolve_api_key returns it first)
-        let orig = std::env::var("ANTHROPIC_API_KEY").ok();
+        let _env = anthropic_api_key_env::lock_and_snapshot();
         std::env::remove_var("ANTHROPIC_API_KEY");
 
         let cfg = crate::config::Config { api_key: Some("sk-ant-config-key".to_string()), ..Default::default() };
         assert_eq!(cfg.resolve_api_key(), Some("sk-ant-config-key".to_string()));
-
-        if let Some(k) = orig {
-            std::env::set_var("ANTHROPIC_API_KEY", k);
-        }
     }
 
     #[test]
     fn test_config_resolve_api_key_none() {
         // Temporarily ensure no env var override
-        let orig = std::env::var("ANTHROPIC_API_KEY").ok();
+        let _env = anthropic_api_key_env::lock_and_snapshot();
         std::env::remove_var("ANTHROPIC_API_KEY");
 
         let cfg = crate::config::Config::default();
         assert!(cfg.resolve_api_key().is_none());
-
-        // Restore
-        if let Some(k) = orig {
-            std::env::set_var("ANTHROPIC_API_KEY", k);
-        }
     }
 
     #[test]
     fn test_config_resolve_api_key_from_env() {
-        let orig = std::env::var("ANTHROPIC_API_KEY").ok();
+        let _env = anthropic_api_key_env::lock_and_snapshot();
         std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-env-key");
 
         let cfg = crate::config::Config::default();
         assert_eq!(cfg.resolve_api_key(), Some("sk-ant-env-key".to_string()));
-
-        // Restore
-        std::env::remove_var("ANTHROPIC_API_KEY");
-        if let Some(k) = orig {
-            std::env::set_var("ANTHROPIC_API_KEY", k);
-        }
     }
 
     // ---- OAuth token tests --------------------------------------------------
@@ -6860,8 +7542,8 @@ mod tests {
     #[test]
     fn test_message_get_all_text_multiple_blocks() {
         let msg = Message::assistant_blocks(vec![
-            ContentBlock::Text { text: "First ".into() },
-            ContentBlock::Text { text: "Second".into() },
+            ContentBlock::Text { text: "First ".into(), },
+            ContentBlock::Text { text: "Second".into(), },
         ]);
         assert_eq!(msg.get_all_text(), "First Second");
     }
@@ -6873,7 +7555,7 @@ mod tests {
                 thinking: "reasoning".into(),
                 signature: "sig".into(),
             },
-            ContentBlock::Text { text: "answer".into() },
+            ContentBlock::Text { text: "answer".into(), },
         ]);
         assert_eq!(msg.get_text(), Some("answer"));
     }
@@ -6939,6 +7621,45 @@ mod tests {
     }
 
     #[test]
+    fn claude_versions_priced_at_current_rates() {
+        // Rates from https://platform.claude.com/docs/en/about-claude/pricing
+        // (input, output, 5m cache write, cache read per MTok). These are the
+        // fallback when the bundled catalog has no entry for the model.
+        let p = |m: &str| {
+            let r =
+                cost::ModelPricing::for_model(m).unwrap_or_else(|| panic!("{m} has no pricing"));
+            (
+                r.input_per_mtk,
+                r.output_per_mtk,
+                r.cache_creation_per_mtk,
+                r.cache_read_per_mtk,
+            )
+        };
+        assert_eq!(p("claude-opus-5-5"), (4.0, 20.0, 5.0, 0.20));
+        assert_eq!(p("claude-opus-5"), (5.0, 25.0, 6.25, 0.50));
+        assert_eq!(p("claude-opus-4-8"), (5.0, 25.0, 6.25, 0.50));
+        assert_eq!(p("claude-opus-4-5-20251101"), (5.0, 25.0, 6.25, 0.50));
+        assert_eq!(p("claude-sonnet-5-5"), (2.0, 10.0, 2.5, 0.10));
+        assert_eq!(p("claude-sonnet-5-20260801"), (2.0, 10.0, 2.5, 0.20));
+        assert_eq!(p("claude-fable-5-1"), (10.0, 50.0, 12.5, 0.25));
+        assert_eq!(p("claude-fable-5"), (10.0, 50.0, 12.5, 1.0));
+        assert_eq!(p("claude-haiku-4-5"), (1.0, 5.0, 1.25, 0.10));
+        // Provider-prefixed and dotted ids resolve the same way.
+        assert_eq!(p("anthropic/claude-opus-5.5"), (4.0, 20.0, 5.0, 0.20));
+        assert_eq!(p("claude-sonnet-5-5-thinking"), (2.0, 10.0, 2.5, 0.10));
+        // Older models keep the family rates.
+        let family = |m: &str| cost::ModelPricing::for_model(m);
+        assert_eq!(family("claude-opus-4-1"), Some(cost::ModelPricing::OPUS));
+        assert_eq!(
+            family("claude-sonnet-4-6"),
+            Some(cost::ModelPricing::SONNET)
+        );
+        assert_eq!(family("claude-3-5-haiku"), Some(cost::ModelPricing::HAIKU));
+        // Haiku 5.5 is priced by prompt length, so there is no flat fallback.
+        assert_eq!(family("claude-haiku-5-5"), None);
+    }
+
+    #[test]
     fn subscription_providers_report_zero_cost() {
         assert!(cost::is_subscription_provider("codex"));
         assert!(cost::is_subscription_provider("openai-codex"));
@@ -6977,6 +7698,17 @@ mod tests {
         // Being told "no price" (catalog miss) behaves the same.
         tracker.set_pricing(None);
         assert_eq!(tracker.total_cost_usd(), 0.0);
+    }
+
+    #[test]
+    fn non_claude_models_priced_from_llm_prices() {
+        let gpt = cost::ModelPricing::for_model("gpt-4o").unwrap();
+        assert_eq!((gpt.input_per_mtk, gpt.output_per_mtk), (2.5, 10.0));
+        assert_eq!(gpt.cache_read_per_mtk, 1.25);
+        let tracker = CostTracker::with_model("deepseek-chat");
+        tracker.add_usage(1_000_000, 1_000_000, 0, 0);
+        assert!((tracker.total_cost_usd() - 1.5).abs() < 1e-9);
+        assert_eq!(cost::ModelPricing::for_model("not-a-real-model"), None);
     }
 
     #[test]

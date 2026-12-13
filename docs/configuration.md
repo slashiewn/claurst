@@ -61,6 +61,7 @@ project file sets them:
 | `providers` / `config.provider_configs` | Can point the API base URL, and your API key, at another host |
 | `workspace_paths`, `additional_dirs` | Widen the auto-allowed read set |
 | `permission_mode`, `permissionRules`, `allowedBashPrefixes`, `allowed_tools`, `skipDangerousModePermissionPrompt` | Grant or pre-approve permissions |
+| `autoPokeEnabled` (`config.autoPokeEnabled`) | Auto-submits turns; combined with pre-approved permissions it would form a self-driving loop the user never opted into |
 | `trustProjectMcpServers` | Bypasses the project MCP server approval prompt |
 | `enabledPlugins` | Enables plugins, which can ship hooks and servers |
 | `remoteControlAtStartup` | Exposes the session over the remote-control bridge |
@@ -90,6 +91,7 @@ with the global list.
   "permissionRules": [],
   "enabledPlugins": [],
   "disabledPlugins": [],
+  "disabledMcpServers": [],
   "hasCompletedOnboarding": false
 }
 ```
@@ -172,6 +174,7 @@ The `config` object holds runtime behaviour options.
 |-----|------|---------|-------------|
 | `permission_mode` | string | `"default"` | Controls how tool permissions are enforced. One of `"default"`, `"acceptEdits"`, `"bypassPermissions"`, `"plan"`. Currently replaced at startup by `--permission-mode` (default `default`), so set the mode with the flag or `yoloMode`. |
 | `yoloMode` | boolean | `false` | Persistent YOLO mode: the effective permission mode is `bypassPermissions`. Global-only in the settings merge: a project settings file cannot enable it. |
+| `autoPokeEnabled` | boolean | `false` | Opt-in auto-poke: send a continuation prompt when the model stops a turn with incomplete todos. Only fires after a clean `end_turn` stop; budget of 48 pokes per session; stops after 3 consecutive no-progress turns. Toggle at runtime with `/poke`. Global-only in the settings merge: a project settings file cannot enable it. Note the camelCase key. |
 
 See [Permission Modes](#permission-modes) for a full description of each value.
 
@@ -179,7 +182,7 @@ See [Permission Modes](#permission-modes) for a full description of each value.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `theme` | string | `"default"` | Color theme for the TUI. One of `"default"`, `"dark"`, `"light"`, `"deuteranopia"`. |
+| `theme` | string | `"default"` | Color theme for the TUI. Built-ins: `"default"`, `"dark"`, `"light"`, `"deuteranopia"`, `"solarized"`, `"nord"`, `"dracula"`, `"monokai"`. Also accepts a custom theme name loaded from `~/.claurst/themes/<name>.toml` (see [Custom Themes](#custom-themes)). |
 | `output_style` | string \| null | null | Named output style. Built-in values: `"default"`, `"concise"`, `"explanatory"`, `"learning"`, `"caveman"`, `"rocky"`. Custom styles can be added as `.md` or `.json` files under `~/.claurst/output-styles/`. Set by `/output-style`, `/caveman`, `/rocky` and `/normal`. |
 | `output_format` | string | `"text"` | Not used by headless runs: `--output-format` (default `text`) decides. See [Headless mode](advanced.md#headless-mode) for the `json` and `stream-json` shapes. |
 | `verbose` | boolean | false | Not used: replaced at startup by `--verbose`, which sets the log level to `debug` (default `warn`). |
@@ -188,8 +191,8 @@ See [Permission Modes](#permission-modes) for a full description of each value.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `auto_compact` | boolean | — | Not read by the query loop: auto-compaction is on unless `--no-auto-compact` is passed. The top-level `autoCompact` key is not read either. |
-| `compact_threshold` | float | — | Not used: the trigger point is fixed. |
+| `auto_compact` | boolean | `true` | Enable automatic threshold compaction and overflow recovery. A `false` here, in top-level `autoCompact`, in another settings layer, or `--no-auto-compact` disables it. Manual `/compact` remains available. |
+| `compact_threshold` | float | `0.9` | Fraction of the resolved context window at which automatic compaction starts, subject to the response reserve. Must be strictly between 0 and 1; invalid values use the default. |
 
 See [Auto-compaction](advanced.md#auto-compaction) for when compaction runs.
 
@@ -325,6 +328,8 @@ Inside `config`:
 | `fileAutocompleteShowHiddenFiles` | boolean | false | Include hidden files in `@` suggestions. |
 | `fileInjectionEnabled` | boolean | true | Inject the contents of `@file` references into the message. |
 | `fileInjectionMaxSize` | integer | 100 | Size limit in KB for an injected file; `0` means no limit. |
+| `memoryExtractionEnabled` | boolean | false | After a turn ends, run one extra request through the active provider/model to extract facts worth remembering into the project memory store. Global-only: a project `.claurst/settings.json` cannot enable it. |
+| `autoMemoryEnabled` | boolean \| null | null (on) | Master switch for the automatic memory system. `false` disables both the memory prompt injection and turn-end extraction. |
 
 Top-level:
 
@@ -960,6 +965,40 @@ The `managed_agents` key stores the managed-agents architecture configuration se
 Configure via `/managed-agents configure` or `/managed-agents preset <name>`. Set `enabled: false` to disable without removing the configuration.
 
 ---
+
+## Custom Themes
+
+Custom themes are TOML palettes under `~/.claurst/themes/<name>.toml`. Each file
+maps theme roles to colors. Unspecified roles are inherited from the palette
+named in `base` (any built-in except `default`; defaults to `dark`).
+
+```toml
+# ~/.claurst/themes/my-palette.toml
+base = "dark"
+
+[colors]
+background = "#1a1b26"
+accent = "#7aa2f7"
+secondary-accent = "#bb9af7"
+error = "#f7768e"
+success = "#9ece6a"
+warning = "#e0af68"
+info = "#7dcfff"
+action = "#7aa2f7"
+disabled = "darkgray"
+text = "#c0caf5"
+border = "#414f68"
+panel-bg = "#1f2335"
+overlay-bg = "#16161e"
+```
+
+Color values accept `#rrggbb` hex, ratatui named colors (`red`, `light-cyan`,
+`darkgray`, ...), or `reset` for the terminal default. Role keys accept
+snake_case or kebab-case (`secondary_accent` or `secondary-accent`).
+
+Select a custom theme with `/theme <name>` in the TUI or by setting
+`"theme": "<name>"` in the `config` object of `settings.json`. Unknown theme
+names are rejected with an error listing available themes.
 
 ## File Formatters
 

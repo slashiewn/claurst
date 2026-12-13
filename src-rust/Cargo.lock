@@ -685,7 +685,7 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "claurst"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -712,6 +712,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -724,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-acp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "agent-client-protocol-schema",
  "anyhow",
@@ -739,6 +740,7 @@ dependencies = [
  "dashmap",
  "dirs",
  "futures",
+ "nix 0.29.0",
  "parking_lot",
  "serde",
  "serde_json",
@@ -751,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -760,6 +762,7 @@ dependencies = [
  "bytes",
  "chrono",
  "claurst-core",
+ "claurst-schema-dialect",
  "futures",
  "hex",
  "hmac",
@@ -770,6 +773,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-stream",
@@ -783,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-bridge"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -812,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-buddy"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -825,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-commands"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -860,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -874,6 +878,7 @@ dependencies = [
  "glob",
  "hex",
  "indexmap 2.14.0",
+ "llm-prices",
  "nix 0.29.0",
  "once_cell",
  "parking_lot",
@@ -900,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -932,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-plugins"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -958,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-query"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -984,8 +989,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "claurst-schema-dialect"
+version = "0.2.1"
+dependencies = [
+ "claurst-schema-dialect",
+ "dirs",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "claurst-tools"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1026,7 +1042,7 @@ dependencies = [
 
 [[package]]
 name = "claurst-tui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -1056,6 +1072,7 @@ dependencies = [
  "syntect",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "unicode-width 0.2.0",
 ]
@@ -2661,6 +2678,12 @@ name = "litrs"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
+
+[[package]]
+name = "llm-prices"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8687beff4d5ceb2b1a5fc5f242df4f2c107ca92609f47d30fab584591157d9dd"
 
 [[package]]
 name = "lock_api"
